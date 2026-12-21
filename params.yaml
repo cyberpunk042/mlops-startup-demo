@@ -1,0 +1,13 @@
+# Training parameters. Changing them is a reviewed code change, and
+# (from Scale-up on) a DVC dependency that triggers retraining.
+seed: 42
+holdout_fraction: 0.2
+# Probability above which a customer is flagged for outreach. Chosen for
+# recall (missing a churner costs more than an unnecessary call); evaluated
+# metrics use this threshold.
+decision_threshold: 0.35
+model:
+  learning_rate: 0.08
+  max_iter: 300
+  max_leaf_nodes: 31
+  l2_regularization: 0.1

@@ -1,0 +1,5 @@
+{
+  "description": "Release criteria. Absolute floors protect users; max_regression protects against silent decay versus the current production model (metrics/baseline.json).",
+  "floors": { "roc_auc": 0.75, "recall": 0.55, "precision": 0.45 },
+  "max_regression": { "roc_auc": 0.01, "recall": 0.03 }
+}

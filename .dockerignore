@@ -1,0 +1,6 @@
+# Only what the image needs: lock, sources, and the CI-produced model.
+*
+!pyproject.toml
+!uv.lock
+!src/
+!artifacts/model.joblib
