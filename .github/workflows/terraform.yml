@@ -1,0 +1,195 @@
+# Terraform for the model service's infrastructure (infra/): registry,
+# Cloud Run service, identities and the prediction log.
+#
+#   check  every pull request and push   fmt, validate, tests, TFLint, Trivy;
+#                                         no cloud credentials
+#   plan   pull requests                  read-only identity, -lock=false,
+#                                         plan in the job summary
+#   apply  push to main, or a manual run  plan + apply in one job, through the
+#                                         `infrastructure` environment
+#
+# infra/bootstrap is checked and tested here but applied by an administrator
+# (README §6.1): tf-apply must not be able to widen its own permissions.
+name: terraform
+
+on:
+  # Every pull request, not only those touching infra/: this workflow's
+  # checks are required by the ruleset, and GitHub leaves a required check
+  # of a workflow skipped by a path filter "Pending", which blocks the merge
+  # (GitHub Docs, "Triggering a workflow": path filters and required checks).
+  # The checks need no credentials and the plan is read-only.
+  pull_request:
+  push:
+    branches: [main]
+    paths: ["infra/**", ".github/workflows/terraform.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+# One run per ref; never cancel an apply halfway.
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TERRAFORM_VERSION: "1.17.3"
+  TFLINT_VERSION: "v0.66.0"
+  TRIVY_VERSION: "v0.77.0"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  CHECKPOINT_DISABLE: "1"
+  # Identifiers from repository variables (README §6.3), not secrets.
+  TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+  TF_VAR_region: ${{ vars.GCP_REGION }}
+  TF_VAR_github_repository_id: ${{ github.repository_id }}
+  TF_VAR_workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+  TF_VAR_terraform_service_account: ${{ vars.TF_APPLY_SA }}
+
+jobs:
+  check:
+    name: Format, validate, test, lint, scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff infra
+
+      # validate and test need providers but no backend and no credentials:
+      # the tests run against mock providers.
+      - name: terraform validate and test
+        run: |
+          for root in infra/bootstrap infra; do
+            echo "::group::${root}"
+            terraform -chdir="$root" init -backend=false -lockfile=readonly
+            terraform -chdir="$root" validate
+            terraform -chdir="$root" test
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: TFLint
+        working-directory: infra
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # rate limit for downloading the ruleset
+        run: |
+          tflint --init
+          tflint --recursive --config "$PWD/.tflint.hcl" --format compact
+
+      # Misconfigurations. Accepted findings are inline #trivy:ignore
+      # comments with their reason, next to the resource they concern.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: config
+          scan-ref: infra
+          format: table
+          exit-code: "1"
+
+  plan:
+    name: Plan
+    if: github.event_name == 'pull_request'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # OIDC → Workload Identity Federation (tf-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.TF_PLAN_SA }}
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform init
+        working-directory: infra
+        env:
+          STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: terraform init -lockfile=readonly -backend-config="bucket=${STATE_BUCKET}"
+
+      # -lock=false: tf-plan can read the state but not write the lock object.
+      # A plan never changes anything, and apply re-plans under a lock.
+      - name: terraform plan
+        working-directory: infra
+        run: |
+          set -o pipefail
+          terraform plan -lock=false -no-color -out=tfplan | tee plan.txt
+          {
+            echo "### Terraform plan"
+            echo '```'
+            # The job summary is limited to 1 MiB; a plan that large is
+            # better read in the log anyway.
+            head -c 60000 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    name: Apply
+    # A merge under infra/, or a manual run on main (to retry after a failed
+    # apply, or after changing a repository variable). Either way the job
+    # runs in the `infrastructure` environment, which accepts main only.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The environment keeps the apply history and is where reviewers can be
+    # added later without editing this file.
+    environment: infrastructure
+    concurrency:
+      group: terraform-apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # OIDC → Workload Identity Federation (tf-apply, main only)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.TF_APPLY_SA }}
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform init
+        working-directory: infra
+        env:
+          STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: terraform init -lockfile=readonly -backend-config="bucket=${STATE_BUCKET}"
+
+      # Plan and apply in one job, under the state lock: what is applied is
+      # what this plan printed, and nothing else can change the state between.
+      - name: terraform plan
+        working-directory: infra
+        run: terraform plan -no-color -out=tfplan
+
+      - name: terraform apply
+        working-directory: infra
+        run: terraform apply -no-color tfplan

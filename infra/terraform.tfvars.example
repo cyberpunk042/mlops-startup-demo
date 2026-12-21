@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars for local plans (terraform.tfvars is git-ignored).
+# In CI the same values come from repository variables as TF_VAR_* (README §6.3).
+project_id                 = "my-project"
+region                     = "northamerica-northeast1"
+github_repository_id       = 123456789
+workload_identity_provider = "projects/123456789012/locations/global/workloadIdentityPools/github/providers/github"
+terraform_service_account  = "tf-apply@my-project.iam.gserviceaccount.com"
