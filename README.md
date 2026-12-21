@@ -28,6 +28,7 @@ It holds exactly what the tutorial's §2 copies: the [pipeline](https://github.c
 | §9 Second push: `ml-ci-cd` workflow | ✅ first try: lint and tests, data contract, train, evaluate, gate, then deploy, smoke test and traffic shift | [Run 50846261407](https://github.com/cyberpunk042/mlops-startup-demo/actions/runs/50846261407) |
 | §9 Prediction log in BigQuery | ✅ the smoke test's prediction reached the table about two minutes later | The query's row, below |
 | §9 Record the production baseline, by pull request | ✅ the gate compares against the baseline (Δ +0.0000); the read-only plan as `tf-plan` finds no drift | [Pull request #2](https://github.com/cyberpunk042/mlops-startup-demo/pull/2) · [Gate, run 50847357997](https://github.com/cyberpunk042/mlops-startup-demo/actions/runs/50847357997) · [Plan, run 50847358045](https://github.com/cyberpunk042/mlops-startup-demo/actions/runs/50847358045) |
+| §9 Merge: the model pipeline again, now gated against production | ✅ gate against the baseline (Δ +0.0000), deploy by digest, smoke test, 100% to `churn-00004-hab`; the labels still say `managed-by: terraform` | [Run 50849415363](https://github.com/cyberpunk042/mlops-startup-demo/actions/runs/50849415363) |
 
 ### §9, the model gate (log extract)
 
