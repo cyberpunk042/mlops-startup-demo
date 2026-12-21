@@ -157,3 +157,27 @@ run "apply_identity_has_exactly_the_stack_roles" {
     error_message = "The prediction log needs the BigQuery and Logging APIs."
   }
 }
+
+# The application stack grants the Cloud Logging service agent access to the
+# prediction dataset. On a new project that agent does not exist until a
+# service needs it, so the bootstrap creates it first, and gives it the role
+# Google would have granted.
+run "logging_agent_exists_before_the_stack_grants_it" {
+  command = plan
+
+  assert {
+    condition     = google_workload_identity_service_agent.logging.parent == "projects/123456789012/locations/global/serviceProducers/logging.googleapis.com"
+    error_message = "The bootstrap must create the project's Cloud Logging service agent."
+  }
+  assert {
+    condition     = contains(local.services, "workloadidentity.googleapis.com")
+    error_message = "Creating service agents needs the Workload Identity API."
+  }
+  assert {
+    condition = (
+      google_project_iam_member.logging_agent.role == "roles/logging.serviceAgent" &&
+      google_project_iam_member.logging_agent.member == "serviceAccount:service-123456789012@gcp-sa-logging.iam.gserviceaccount.com"
+    )
+    error_message = "The created agent must get the role Google grants it automatically."
+  }
+}
